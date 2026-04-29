@@ -9,10 +9,13 @@ defmodule SymphonyElixirWeb.DashboardLive do
   @runtime_tick_ms 1_000
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
+    selected_issue_identifier = Map.get(params, "issue_identifier")
+
     socket =
       socket
-      |> assign(:payload, load_payload())
+      |> assign(:selected_issue_identifier, selected_issue_identifier)
+      |> assign_observability(selected_issue_identifier)
       |> assign(:now, DateTime.utc_now())
 
     if connected?(socket) do
@@ -21,6 +24,16 @@ defmodule SymphonyElixirWeb.DashboardLive do
     end
 
     {:ok, socket}
+  end
+
+  @impl true
+  def handle_params(params, _uri, socket) do
+    selected_issue_identifier = Map.get(params, "issue_identifier")
+
+    {:noreply,
+     socket
+     |> assign(:selected_issue_identifier, selected_issue_identifier)
+     |> assign(:agent_payload, load_agent_payload(selected_issue_identifier))}
   end
 
   @impl true
@@ -33,7 +46,7 @@ defmodule SymphonyElixirWeb.DashboardLive do
   def handle_info(:observability_updated, socket) do
     {:noreply,
      socket
-     |> assign(:payload, load_payload())
+     |> assign_observability(socket.assigns[:selected_issue_identifier])
      |> assign(:now, DateTime.utc_now())}
   end
 
@@ -78,6 +91,13 @@ defmodule SymphonyElixirWeb.DashboardLive do
           </p>
         </section>
       <% else %>
+        <.agent_history_panel
+          :if={@selected_issue_identifier}
+          agent_payload={@agent_payload}
+          issue_identifier={@selected_issue_identifier}
+          now={@now}
+        />
+
         <section class="metric-grid">
           <article class="metric-card">
             <p class="metric-label">Running</p>
@@ -153,7 +173,10 @@ defmodule SymphonyElixirWeb.DashboardLive do
                     <td>
                       <div class="issue-stack">
                         <span class="issue-id"><%= entry.issue_identifier %></span>
-                        <a class="issue-link" href={"/api/v1/#{entry.issue_identifier}"}>JSON details</a>
+                        <span class="issue-link-row">
+                          <a class="issue-link" href={"/agents/#{entry.issue_identifier}"}>History</a>
+                          <a class="issue-link" href={"/api/v1/#{entry.issue_identifier}"}>JSON</a>
+                        </span>
                       </div>
                     </td>
                     <td>
@@ -249,8 +272,101 @@ defmodule SymphonyElixirWeb.DashboardLive do
     """
   end
 
+  defp agent_history_panel(assigns) do
+    assigns =
+      assigns
+      |> assign(:agent_error, agent_error(assigns.agent_payload))
+      |> assign(:events, agent_history_events(assigns.agent_payload))
+      |> assign(:agent_status, agent_status(assigns.agent_payload))
+      |> assign(:agent_session_id, agent_session_id(assigns.agent_payload))
+      |> assign(:agent_runtime, agent_runtime(assigns.agent_payload, assigns.now))
+      |> assign(:agent_turns, agent_turns(assigns.agent_payload))
+      |> assign(:agent_tokens, agent_tokens(assigns.agent_payload))
+      |> assign(:agent_workspace, agent_workspace(assigns.agent_payload))
+
+    ~H"""
+    <section class="section-card agent-history-card" id="agent-history">
+      <div class="section-header agent-history-header">
+        <div>
+          <a class="issue-link back-link" href="/">All sessions</a>
+          <h2 class="section-title">Agent history</h2>
+          <p class="section-copy">
+            <span class="issue-id"><%= @issue_identifier %></span>
+            <span class="muted">·</span>
+            <%= @agent_status %>
+          </p>
+        </div>
+
+        <a class="subtle-link" href={"/api/v1/#{@issue_identifier}"}>JSON</a>
+      </div>
+
+      <%= cond do %>
+        <% @agent_error -> %>
+          <p class="empty-state"><%= @agent_error.message %></p>
+        <% true -> %>
+          <div class="agent-summary-grid">
+            <div class="agent-summary-item">
+              <span>Session</span>
+              <strong class="mono"><%= @agent_session_id %></strong>
+            </div>
+            <div class="agent-summary-item">
+              <span>Runtime</span>
+              <strong class="numeric"><%= @agent_runtime %></strong>
+            </div>
+            <div class="agent-summary-item">
+              <span>Turns</span>
+              <strong class="numeric"><%= @agent_turns %></strong>
+            </div>
+            <div class="agent-summary-item">
+              <span>Tokens</span>
+              <strong class="numeric"><%= @agent_tokens %></strong>
+            </div>
+          </div>
+
+          <p class="agent-workspace mono"><%= @agent_workspace %></p>
+
+          <%= if @events == [] do %>
+            <p class="empty-state">No Codex events have been captured for this agent yet.</p>
+          <% else %>
+            <ol class="event-timeline">
+              <li :for={event <- @events} class={"event-timeline-item " <> event_category_class(event)}>
+                <div class="event-timeline-marker"></div>
+                <div class="event-timeline-content">
+                  <div class="event-timeline-row">
+                    <span class="event-kind"><%= event_category(event) %></span>
+                    <span class="event-time mono numeric"><%= event_time(event) %></span>
+                  </div>
+                  <p class="event-message"><%= event_message(event) %></p>
+                  <p class="event-name mono"><%= event_name(event) %></p>
+                </div>
+              </li>
+            </ol>
+          <% end %>
+      <% end %>
+    </section>
+    """
+  end
+
+  defp assign_observability(socket, selected_issue_identifier) do
+    socket
+    |> assign(:payload, load_payload())
+    |> assign(:agent_payload, load_agent_payload(selected_issue_identifier))
+  end
+
   defp load_payload do
     Presenter.state_payload(orchestrator(), snapshot_timeout_ms())
+  end
+
+  defp load_agent_payload(nil), do: nil
+
+  defp load_agent_payload(issue_identifier) when is_binary(issue_identifier) do
+    case Presenter.issue_payload(issue_identifier, orchestrator(), snapshot_timeout_ms()) do
+      {:ok, payload} ->
+        payload
+
+      {:error, :issue_not_found} ->
+        %{error: %{code: "issue_not_found", message: "Agent not found"}}
+    end
   end
 
   defp orchestrator do
@@ -260,6 +376,97 @@ defmodule SymphonyElixirWeb.DashboardLive do
   defp snapshot_timeout_ms do
     Endpoint.config(:snapshot_timeout_ms) || 15_000
   end
+
+  defp agent_error(%{error: error}) when is_map(error), do: error
+  defp agent_error(_agent_payload), do: nil
+
+  defp agent_history_events(%{recent_events: events}) when is_list(events), do: events
+  defp agent_history_events(_agent_payload), do: []
+
+  defp agent_status(%{status: status}) when is_binary(status), do: status
+  defp agent_status(%{running: %{state: state}}) when is_binary(state), do: state
+  defp agent_status(_agent_payload), do: "unknown"
+
+  defp agent_session_id(agent_payload) do
+    case running_value(agent_payload, :session_id) do
+      session_id when is_binary(session_id) and session_id != "" -> session_id
+      _ -> "n/a"
+    end
+  end
+
+  defp agent_runtime(agent_payload, now) do
+    agent_payload
+    |> running_value(:started_at)
+    |> runtime_seconds_from_started_at(now)
+    |> format_runtime_seconds()
+  end
+
+  defp agent_turns(agent_payload) do
+    case running_value(agent_payload, :turn_count) do
+      turns when is_integer(turns) -> Integer.to_string(turns)
+      _ -> "0"
+    end
+  end
+
+  defp agent_tokens(agent_payload) do
+    case running_value(agent_payload, :tokens) do
+      %{total_tokens: total_tokens} -> format_int(total_tokens)
+      %{"total_tokens" => total_tokens} -> format_int(total_tokens)
+      _ -> "n/a"
+    end
+  end
+
+  defp agent_workspace(%{workspace: %{path: path}}) when is_binary(path), do: path
+  defp agent_workspace(%{"workspace" => %{"path" => path}}) when is_binary(path), do: path
+  defp agent_workspace(_agent_payload), do: "n/a"
+
+  defp running_value(%{running: running}, key) when is_map(running) do
+    Map.get(running, key) || Map.get(running, Atom.to_string(key))
+  end
+
+  defp running_value(%{"running" => running}, key) when is_map(running) do
+    Map.get(running, key) || Map.get(running, Atom.to_string(key))
+  end
+
+  defp running_value(_agent_payload, _key), do: nil
+
+  defp event_category(event) do
+    content =
+      [event_name(event), event_message(event)]
+      |> Enum.join(" ")
+      |> String.downcase()
+
+    cond do
+      String.contains?(content, ["reasoning", "thinking"]) -> "Reasoning"
+      String.contains?(content, ["agent message", "message content", "assistant message"]) -> "Message"
+      String.contains?(content, "command") -> "Command"
+      String.contains?(content, ["tool", "mcp"]) -> "Tool"
+      String.contains?(content, "token") -> "Tokens"
+      String.contains?(content, ["turn", "session", "task"]) -> "Turn"
+      true -> "Event"
+    end
+  end
+
+  defp event_category_class(event) do
+    event
+    |> event_category()
+    |> String.downcase()
+    |> then(&"event-category-#{&1}")
+  end
+
+  defp event_time(event), do: event_text(event_value(event, :at))
+  defp event_name(event), do: event_text(event_value(event, :event))
+  defp event_message(event), do: event_text(event_value(event, :message))
+
+  defp event_value(event, key) when is_map(event) do
+    Map.get(event, key) || Map.get(event, Atom.to_string(key))
+  end
+
+  defp event_value(_event, _key), do: nil
+
+  defp event_text(nil), do: "n/a"
+  defp event_text(value) when is_atom(value), do: Atom.to_string(value)
+  defp event_text(value), do: to_string(value)
 
   defp completed_runtime_seconds(payload) do
     payload.codex_totals.seconds_running || 0

@@ -596,6 +596,54 @@ defmodule SymphonyElixir.ExtensionsTest do
     end)
   end
 
+  test "dashboard links to agent history and renders a chronological event timeline" do
+    orchestrator_name = Module.concat(__MODULE__, :DashboardHistoryOrchestrator)
+    snapshot = static_snapshot_with_event_history()
+
+    {:ok, _pid} =
+      StaticOrchestrator.start_link(
+        name: orchestrator_name,
+        snapshot: snapshot,
+        refresh: %{
+          queued: true,
+          coalesced: true,
+          requested_at: DateTime.utc_now(),
+          operations: ["poll"]
+        }
+      )
+
+    start_test_endpoint(orchestrator: orchestrator_name, snapshot_timeout_ms: 50)
+
+    {:ok, _view, html} = live(build_conn(), "/")
+    assert html =~ ~s(href="/agents/MT-HTTP")
+    assert html =~ "History"
+
+    conn = get(build_conn(), "/api/v1/MT-HTTP")
+    issue_payload = json_response(conn, 200)
+
+    assert Enum.map(issue_payload["recent_events"], & &1["message"]) == [
+             "reasoning streaming: checking plan",
+             "agent message streaming: applying patch",
+             "mix test"
+           ]
+
+    {:ok, _history_view, history_html} = live(build_conn(), "/agents/MT-HTTP")
+    assert history_html =~ "Agent history"
+    assert history_html =~ "thread-http"
+    assert history_html =~ "Reasoning"
+    assert history_html =~ "Message"
+    assert history_html =~ "Command"
+    assert history_html =~ "reasoning streaming: checking plan"
+    assert history_html =~ "agent message streaming: applying patch"
+    assert history_html =~ "mix test"
+
+    assert html_index!(history_html, "reasoning streaming: checking plan") <
+             html_index!(history_html, "agent message streaming: applying patch")
+
+    assert html_index!(history_html, "agent message streaming: applying patch") <
+             html_index!(history_html, "mix test")
+  end
+
   test "dashboard liveview renders an unavailable state without crashing" do
     start_test_endpoint(
       orchestrator: Module.concat(__MODULE__, :MissingDashboardOrchestrator),
@@ -714,6 +762,48 @@ defmodule SymphonyElixir.ExtensionsTest do
       codex_totals: %{input_tokens: 4, output_tokens: 8, total_tokens: 12, seconds_running: 42.5},
       rate_limits: %{"primary" => %{"remaining" => 11}}
     }
+  end
+
+  defp static_snapshot_with_event_history do
+    update_in(static_snapshot().running, fn [running] ->
+      [Map.put(running, :codex_event_history, codex_event_history())]
+    end)
+  end
+
+  defp codex_event_history do
+    [
+      %{
+        event: :notification,
+        message: %{
+          "method" => "codex/event/agent_reasoning_delta",
+          "params" => %{"msg" => %{"payload" => %{"delta" => "checking plan"}}}
+        },
+        timestamp: ~U[2026-04-29 10:00:00Z]
+      },
+      %{
+        event: :notification,
+        message: %{
+          "method" => "codex/event/agent_message_delta",
+          "params" => %{"msg" => %{"payload" => %{"delta" => "applying patch"}}}
+        },
+        timestamp: ~U[2026-04-29 10:00:05Z]
+      },
+      %{
+        event: :notification,
+        message: %{
+          "method" => "codex/event/exec_command_begin",
+          "params" => %{"msg" => %{"command" => "mix test"}}
+        },
+        timestamp: ~U[2026-04-29 10:00:10Z]
+      }
+    ]
+  end
+
+  defp html_index!(html, content) do
+    case :binary.match(html, content) do
+      {index, _length} -> index
+      :nomatch -> flunk("expected #{inspect(content)} in rendered HTML")
+    end
   end
 
   defp wait_for_bound_port do

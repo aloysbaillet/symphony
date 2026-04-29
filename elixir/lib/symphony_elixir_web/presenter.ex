@@ -168,6 +168,39 @@ defmodule SymphonyElixirWeb.Presenter do
   end
 
   defp recent_events_payload(running) do
+    case Map.get(running, :codex_event_history, []) do
+      [_ | _] = history ->
+        history
+        |> Enum.map(&codex_event_payload/1)
+        |> Enum.reject(&is_nil(&1.at))
+
+      _ ->
+        last_codex_event_payload(running)
+    end
+  end
+
+  defp codex_event_payload(%{} = event) do
+    event_name = Map.get(event, :event) || Map.get(event, "event")
+    message = Map.get(event, :message) || Map.get(event, "message")
+    timestamp = Map.get(event, :timestamp) || Map.get(event, "timestamp") || Map.get(event, :at) || Map.get(event, "at")
+    method = codex_message_method(message)
+
+    %{
+      at: iso8601(timestamp),
+      event: method || event_name,
+      message: summarize_message(%{event: event_name, message: message})
+    }
+  end
+
+  defp codex_event_payload(_event), do: %{at: nil, event: nil, message: nil}
+
+  defp codex_message_method(message) when is_map(message) do
+    Map.get(message, "method") || Map.get(message, :method)
+  end
+
+  defp codex_message_method(_message), do: nil
+
+  defp last_codex_event_payload(running) do
     [
       %{
         at: iso8601(running.last_codex_timestamp),
